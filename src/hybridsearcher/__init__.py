@@ -10,6 +10,7 @@ from hybridsearcher.errors import (
     SQLiteCapabilityError,
     UnsupportedLanguageError,
 )
+from hybridsearcher.evaluate import Evaluation, Metrics
 from hybridsearcher.searcher import HybridSearcher
 from hybridsearcher.types import Document, Explain, SearchResult
 
@@ -20,11 +21,13 @@ __all__ = [
     "DocumentNotFoundError",
     "DuplicateDocumentError",
     "Embedder",
+    "Evaluation",
     "Explain",
     "FastEmbedEmbedder",
     "HybridSearcher",
     "HybridSearcherError",
     "IndexMismatchError",
+    "Metrics",
     "MissingDependencyError",
     "SQLiteCapabilityError",
     "SearchResult",

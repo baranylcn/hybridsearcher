@@ -7,8 +7,9 @@ import threading
 from collections.abc import Iterable, Mapping, Sequence
 from importlib.util import find_spec
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
+from hybridsearcher import evaluate as evaluation
 from hybridsearcher import fusion, lexical
 from hybridsearcher.analysis import get_analyzer, resolve_language
 from hybridsearcher.embedding import Embedder, FastEmbedEmbedder, as_embedder
@@ -484,3 +485,28 @@ class HybridSearcher:
                 why = Explain(lex_rank, lex_score, den_rank, den_score)
             results.append(SearchResult(document.id, document.text, score, document.metadata, why))
         return results
+
+    def evaluate(
+        self,
+        judgments: evaluation.Judgments,
+        *,
+        k: int = 10,
+        modes: Sequence[Mode] | None = None,
+    ) -> evaluation.Evaluation:
+        """Compare search modes on your own labelled queries.
+
+        ``judgments`` maps each query to the ids of its relevant documents, or to
+        ``{id: grade}`` for graded relevance. Reports recall@k, nDCG@k and MRR@k per mode.
+        By default it scores lexical search, plus dense and hybrid when queries can be
+        embedded.
+        """
+        if modes is None:
+            with self._lock:
+                can_embed = self._embedder is not None and self._dimension() is not None
+            modes = ("lexical", "dense", "hybrid") if can_embed else ("lexical",)
+
+        def ranked_ids(query: str, mode: str) -> list[str]:
+            results = self.search(query, top_k=k, mode=cast(Mode, mode))
+            return [result.id for result in results]
+
+        return evaluation.evaluate(ranked_ids, judgments, modes, k)
