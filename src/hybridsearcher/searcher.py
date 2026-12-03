@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Iterable, Mapping, Sequence
+from importlib.util import find_spec
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -22,11 +23,13 @@ from hybridsearcher.store import MEMORY, Store
 from hybridsearcher.types import Document, Explain, SearchResult
 
 if TYPE_CHECKING:
-    from hybridsearcher.vectors import ExactIndex, Matrix
+    from hybridsearcher.vectors import Matrix, VectorIndex
 
 DEFAULT_LANGUAGE = "en"
 Mode = Literal["hybrid", "lexical", "dense"]
+VectorIndexKind = Literal["auto", "exact", "ann"]
 _MODES = ("hybrid", "lexical", "dense")
+_INDEX_KINDS = ("auto", "exact", "ann")
 # Each retriever hands this many candidates to rank fusion, at least.
 _MIN_CANDIDATES = 50
 
@@ -42,7 +45,15 @@ class HybridSearcher:
     unless documents bring their own vectors. ``language`` is the default language of
     documents that do not name their own; ``rrf_k`` is the RRF constant. Embedder and
     language are stored in the index, so reopening a path without them keeps the earlier
-    settings. The object is safe to share between threads.
+    settings.
+
+    Dense search is exact (brute force, fast to a few hundred thousand vectors) unless
+    ``vector_index`` says otherwise: ``"ann"`` always uses an approximate USearch graph,
+    ``"auto"`` switches to it from ``ann_threshold`` vectors on when usearch is
+    installed. The graph is a cache kept next to the database as ``<path>.ann`` and is
+    rebuilt from the database whenever it is missing or out of date.
+
+    The object is safe to share between threads.
     """
 
     def __init__(
@@ -52,14 +63,22 @@ class HybridSearcher:
         embedder: str | Embedder | None = None,
         language: str | None = None,
         rrf_k: int = 60,
+        vector_index: VectorIndexKind = "auto",
+        ann_threshold: int = 250_000,
     ) -> None:
         if rrf_k < 1:
             raise ValueError("rrf_k must be at least 1")
+        if vector_index not in _INDEX_KINDS:
+            raise ValueError(f"vector_index must be one of {_INDEX_KINDS}, got {vector_index!r}")
         self._lock = threading.RLock()
         self._rrf_k = rrf_k
-        self._dense: ExactIndex | None = None
+        self._vector_index = vector_index
+        self._ann_threshold = ann_threshold
+        self._dense: VectorIndex | None = None
         self._dim: int | None = None
+        self._saved_version: str | None = None
         self._store = Store(path)
+        self._ann_path = None if self._store.in_memory else f"{self._store.path}.ann"
         try:
             stored = self._store.get_meta("language")
             self._language = resolve_language(language or stored or DEFAULT_LANGUAGE)
@@ -87,9 +106,33 @@ class HybridSearcher:
 
     # -- lifecycle -----------------------------------------------------------------
 
-    def close(self) -> None:
-        """Release the database. The object cannot be used afterwards."""
+    def flush(self) -> None:
+        """Write the approximate-search graph to disk so the next open can reuse it.
+
+        Documents and vectors are always saved immediately; only this cache needs
+        flushing, and :meth:`close` does it. Does nothing for in-memory or exact indexes.
+        """
         with self._lock:
+            if self._ann_path is None or self._dense is None:
+                return
+            from hybridsearcher.vectors import AnnIndex
+
+            index = self._dense
+            version = self._store.get_meta("vector_version")
+            if not isinstance(index, AnnIndex) or version is None:
+                return
+            if version == self._saved_version and os.path.exists(self._ann_path):
+                return
+            index.save(self._ann_path)
+            with self._store.transaction():
+                self._store.set_meta("ann_version", version)
+                self._store.set_meta("ann_ghosts", str(index.ghosts))
+            self._saved_version = version
+
+    def close(self) -> None:
+        """Release the database, saving the search graph first. Unusable afterwards."""
+        with self._lock:
+            self.flush()
             self._store.close()
 
     def __enter__(self) -> HybridSearcher:
@@ -127,18 +170,47 @@ class HybridSearcher:
             self._dim = int(value) if value else None
         return self._dim
 
-    def _dense_index(self) -> ExactIndex | None:
+    def _wants_ann(self, count: int) -> bool:
+        if self._vector_index == "exact":
+            return False
+        if self._vector_index == "ann":
+            return True
+        return count >= self._ann_threshold and find_spec("usearch") is not None
+
+    def _dense_index(self) -> VectorIndex | None:
         """The in-memory vector index, built from the store on first use."""
         if self._dense is None:
             dimension = self._dimension()
             if dimension is None:
                 return None
             module = self._vectors_module()
-            index = module.ExactIndex(dimension)
-            for rowids, blobs in self._store.iter_vectors():
-                index.add(rowids, module.from_blobs(blobs, dimension))
+            count = self._store.vector_count()
+            index: VectorIndex
+            if self._wants_ann(count):
+                index = self._load_ann(module, dimension, count)
+            else:
+                index = module.ExactIndex(dimension)
+            if len(index) == 0 and count:
+                for rowids, blobs in self._store.iter_vectors():
+                    index.add(rowids, module.from_blobs(blobs, dimension))
             self._dense = index
         return self._dense
+
+    def _load_ann(self, module, dimension: int, count: int) -> VectorIndex:
+        """A saved graph when it matches the database, otherwise an empty new one."""
+        version = self._store.get_meta("vector_version")
+        if (
+            self._ann_path is not None
+            and version is not None
+            and os.path.exists(self._ann_path)
+            and self._store.get_meta("ann_version") == version
+        ):
+            ghosts = int(self._store.get_meta("ann_ghosts") or 0)
+            saved = module.AnnIndex.load(self._ann_path, dimension, ghosts=ghosts)
+            if saved is not None and len(saved) == count:
+                self._saved_version = version
+                return saved
+        return module.AnnIndex(dimension)
 
     def _prepare_vectors(self, documents: Sequence[Document]) -> list[Matrix | None]:
         """Unit-length vectors aligned with ``documents``: supplied, embedded, or None."""
@@ -191,12 +263,28 @@ class HybridSearcher:
         self._store.put_vectors(
             [rowid for rowid, _ in pairs], [module.to_blob(vector) for _, vector in pairs]
         )
+        self._bump_vector_version()
         if self._store.get_meta("dimension") is None:
             self._store.set_meta("dimension", str(pairs[0][1].shape[0]))
         if self._embedder is not None and self._store.get_meta("embedder") is None:
             kind = "fastembed" if isinstance(self._embedder, FastEmbedEmbedder) else "custom"
             self._store.set_meta("embedder", self._embedder.name)
             self._store.set_meta("embedder_kind", kind)
+
+    def _bump_vector_version(self) -> None:
+        """Mark the stored vectors as changed, which invalidates a saved graph."""
+        version = int(self._store.get_meta("vector_version") or 0) + 1
+        self._store.set_meta("vector_version", str(version))
+
+    def _drop_dense_if_stale(self) -> None:
+        """Forget the in-memory index when a better one should be built on next use."""
+        index = self._dense
+        if index is None:
+            return
+        compact = getattr(index, "needs_compaction", False)
+        is_ann = hasattr(index, "needs_compaction")
+        if compact or (not is_ann and self._wants_ann(len(index))):
+            self._dense = None
 
     def _index_vectors(self, rowids: Sequence[int], prepared: Sequence[Matrix | None]) -> None:
         """Mirror committed vectors into the in-memory index, if it is loaded."""
@@ -207,6 +295,7 @@ class HybridSearcher:
         import numpy as np
 
         self._dense.add([rowid for rowid, _ in pairs], np.stack([vector for _, vector in pairs]))
+        self._drop_dense_if_stale()
 
     # -- documents -----------------------------------------------------------------
 
@@ -284,8 +373,11 @@ class HybridSearcher:
         with self._lock:
             with self._store.transaction():
                 rowids = self._store.delete(id_list)
+                if rowids and self._dimension() is not None:
+                    self._bump_vector_version()
             if self._dense is not None:
                 self._dense.remove(rowids)
+                self._drop_dense_if_stale()
         return len(rowids)
 
     def get(self, doc_id: str) -> Document | None:

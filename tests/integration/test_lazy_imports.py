@@ -46,3 +46,23 @@ def test_vectors_without_numpy_give_an_install_hint():
     )
     assert result.returncode == 0, result.stderr
     assert "hybridsearcher[dense]" in result.stdout
+
+
+def test_ann_without_usearch_gives_an_install_hint():
+    result = run(
+        """
+        import sys
+        sys.modules["usearch"] = None
+        from hybridsearcher import searcher
+        from hybridsearcher.errors import MissingDependencyError
+
+        with searcher.HybridSearcher(vector_index="ann") as s:
+            s.add_documents([{"id": "a", "text": "x", "vector": [1, 2]}])
+            try:
+                s.search("x", query_vector=[1, 2], mode="dense")
+            except MissingDependencyError as error:
+                print(error)
+        """
+    )
+    assert result.returncode == 0, result.stderr
+    assert "hybridsearcher[ann]" in result.stdout
