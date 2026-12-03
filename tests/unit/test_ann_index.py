@@ -107,3 +107,14 @@ def test_shape_errors(index):
         index.add([1], normalize_rows([[1.0, 2.0]]))
     with pytest.raises(ValueError, match="dimension"):
         index.search(normalize_rows([[1.0, 2.0]])[0], 1)
+
+
+def test_small_graphs_always_find_their_own_vectors():
+    """Regression: USearch's parallel insert left small graphs with unreachable keys."""
+    for seed in range(25):
+        rng = np.random.default_rng(seed)
+        vectors = normalize_rows(rng.standard_normal((100, 16)))
+        index = AnnIndex(16)
+        index.add(range(100), vectors)
+        for key in range(100):
+            assert key in {found for found, _ in index.search(vectors[key], 5)}, (seed, key)

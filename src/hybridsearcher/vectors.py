@@ -148,6 +148,11 @@ class ExactIndex:
 # Filters that keep at most this many keys are scored exactly instead of through the graph.
 _EXACT_SUBSET = 2048
 
+# USearch inserts a batch on all cores. Measured on random vectors, that damages small
+# graphs: about 1.5% of 100-vector indexes' keys could not find themselves, while one
+# thread had none. At 100k vectors the parallel build is clean and five times faster.
+_PARALLEL_BUILD_MIN = 5000
+
 
 class AnnIndex:
     """Approximate cosine search with a USearch HNSW graph. Needs the ``ann`` extra.
@@ -196,7 +201,10 @@ class AnnIndex:
             )
         if len(self._index) and len(key_array):
             self.remove(key_array)
-        self._index.add(key_array, vectors)
+        if len(key_array) < _PARALLEL_BUILD_MIN:
+            self._index.add(key_array, vectors, threads=1)
+        else:
+            self._index.add(key_array, vectors)
 
     def remove(self, keys: Iterable[int]) -> int:
         key_array = np.fromiter(keys, dtype=np.uint64)
