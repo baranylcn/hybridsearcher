@@ -5,10 +5,14 @@ Needs numpy. The searcher imports this module lazily so lexical-only use never l
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterable, Sequence
+from typing import Any, Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+
+from hybridsearcher.errors import MissingDependencyError
 
 Matrix = NDArray[np.float32]
 Keys = NDArray[np.int64]
@@ -37,6 +41,38 @@ def from_blobs(blobs: Sequence[bytes], dimension: int) -> Matrix:
         return np.empty((0, dimension), dtype=np.float32)
     flat = np.frombuffer(b"".join(blobs), dtype=_DTYPE)
     return flat.reshape(len(blobs), dimension).astype(np.float32, copy=False)
+
+
+class VectorIndex(Protocol):
+    """What the searcher needs from a vector index. Keys are integer rowids."""
+
+    dimension: int
+
+    def __len__(self) -> int: ...
+
+    def add(self, keys: Iterable[int], vectors: Matrix) -> None:
+        """Insert normalized vectors; a key that is already present is replaced."""
+        ...
+
+    def remove(self, keys: Iterable[int]) -> int:
+        """Delete keys, ignoring unknown ones. Returns how many were removed."""
+        ...
+
+    def search(
+        self, query: Matrix, k: int, allowed: Iterable[int] | None = None
+    ) -> list[tuple[int, float]]:
+        """Top-``k`` ``(key, cosine)`` pairs best-first, optionally limited to ``allowed``."""
+        ...
+
+
+def _top_k(keys: Keys, scores: NDArray[np.float32], k: int) -> list[tuple[int, float]]:
+    """The ``k`` highest scores as ``(key, score)``, best-first."""
+    k = min(k, len(keys))
+    if k <= 0:
+        return []
+    top = np.argpartition(-scores, k - 1)[:k]
+    top = top[np.argsort(-scores[top], kind="stable")]
+    return [(int(keys[i]), float(scores[i])) for i in top]
 
 
 class ExactIndex:
@@ -106,8 +142,123 @@ class ExactIndex:
             keys, vectors = keys[positions], vectors[positions]
         if k <= 0 or len(keys) == 0:
             return []
-        scores = vectors @ query
-        k = min(k, len(keys))
-        top = np.argpartition(-scores, k - 1)[:k]
-        top = top[np.argsort(-scores[top], kind="stable")]
-        return [(int(keys[i]), float(scores[i])) for i in top]
+        return _top_k(keys, vectors @ query, k)
+
+
+# Filters that keep at most this many keys are scored exactly instead of through the graph.
+_EXACT_SUBSET = 2048
+
+
+class AnnIndex:
+    """Approximate cosine search with a USearch HNSW graph. Needs the ``ann`` extra.
+
+    USearch marks removed keys as deleted but keeps their memory, so ``ghosts`` counts
+    them. When :attr:`needs_compaction` turns true the owner should rebuild the index from
+    the vectors in the store, which is always possible.
+    """
+
+    def __init__(
+        self,
+        dimension: int,
+        *,
+        ghosts: int = 0,
+        compact_ratio: float = 0.2,
+        compact_min: int = 1000,
+    ) -> None:
+        self.dimension = dimension
+        self.ghosts = ghosts
+        self._compact_ratio = compact_ratio
+        self._compact_min = compact_min
+        self._index: Any = self._new_index(dimension)
+
+    @staticmethod
+    def _new_index(dimension: int) -> Any:
+        try:
+            from usearch.index import Index
+        except ImportError as error:
+            raise MissingDependencyError("usearch", "ann", "Approximate search") from error
+        return Index(ndim=dimension, metric="cos", dtype="f32")
+
+    def __len__(self) -> int:
+        return len(self._index)
+
+    @property
+    def needs_compaction(self) -> bool:
+        """True when removed keys waste enough memory to justify a rebuild."""
+        return self.ghosts >= self._compact_min and self.ghosts > self._compact_ratio * len(self)
+
+    def add(self, keys: Iterable[int], vectors: Matrix) -> None:
+        key_array = np.fromiter(keys, dtype=np.uint64)
+        if vectors.shape != (len(key_array), self.dimension):
+            raise ValueError(
+                f"expected vectors of shape ({len(key_array)}, {self.dimension}), "
+                f"got {vectors.shape}"
+            )
+        if len(self._index) and len(key_array):
+            self.remove(key_array)
+        self._index.add(key_array, vectors)
+
+    def remove(self, keys: Iterable[int]) -> int:
+        key_array = np.fromiter(keys, dtype=np.uint64)
+        if len(key_array) == 0 or len(self._index) == 0:
+            return 0
+        present = key_array[np.asarray(self._index.contains(key_array), dtype=bool)]
+        if len(present) == 0:
+            return 0
+        self._index.remove(present)
+        self.ghosts += len(present)
+        return len(present)
+
+    def _graph_search(self, query: Matrix, count: int) -> list[tuple[int, float]]:
+        matches = self._index.search(query, count)
+        return [
+            (int(key), 1.0 - float(distance))
+            for key, distance in zip(matches.keys, matches.distances, strict=True)
+        ]
+
+    def search(
+        self, query: Matrix, k: int, allowed: Iterable[int] | None = None
+    ) -> list[tuple[int, float]]:
+        if query.shape != (self.dimension,):
+            raise ValueError(f"expected a query of dimension {self.dimension}, got {query.shape}")
+        total = len(self._index)
+        if k <= 0 or total == 0:
+            return []
+        if allowed is None:
+            return self._graph_search(query, min(k, total))
+        allowed_keys = np.unique(np.fromiter(allowed, dtype=np.uint64))
+        if len(allowed_keys) == 0:
+            return []
+        if len(allowed_keys) <= _EXACT_SUBSET:
+            present = allowed_keys[np.asarray(self._index.contains(allowed_keys), dtype=bool)]
+            if len(present) == 0:
+                return []
+            vectors = np.atleast_2d(np.asarray(self._index.get(present), dtype=np.float32))
+            return _top_k(present.astype(np.int64), vectors @ query, k)
+        # A loose filter: widen the graph search until enough allowed keys turn up.
+        allowed_set = set(allowed_keys.tolist())
+        fetch = min(total, max(k * 10, 100))
+        while True:
+            kept = [hit for hit in self._graph_search(query, fetch) if hit[0] in allowed_set]
+            if len(kept) >= k or fetch >= total:
+                return kept[:k]
+            fetch = min(total, fetch * 4)
+
+    def save(self, path: str | os.PathLike[str]) -> None:
+        """Write the graph to ``path``."""
+        self._index.save(os.fspath(path))
+
+    @classmethod
+    def load(
+        cls, path: str | os.PathLike[str], dimension: int, *, ghosts: int = 0
+    ) -> AnnIndex | None:
+        """Read a graph written by :meth:`save`, or None if it is unusable."""
+        instance = cls(dimension, ghosts=ghosts)
+        try:
+            restored = instance._index.restore(os.fspath(path))
+        except Exception:
+            return None
+        if restored is None or restored.ndim != dimension:
+            return None
+        instance._index = restored
+        return instance
