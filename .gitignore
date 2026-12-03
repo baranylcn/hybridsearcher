@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.pyright/
+.coverage
+htmlcov/
+
+# Local data and artifacts
+*.db
+*.db-wal
+*.db-shm
+*.db.ann
+scratch/
+
+# Benchmarks: datasets and model caches are downloaded, results are committed
+benchmarks/datasets/*
+!benchmarks/datasets/README.md
+benchmarks/.cache/
