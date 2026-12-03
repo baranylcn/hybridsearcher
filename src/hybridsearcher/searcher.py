@@ -4,18 +4,31 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from types import TracebackType
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from hybridsearcher import lexical
+from hybridsearcher import fusion, lexical
 from hybridsearcher.analysis import get_analyzer, resolve_language
-from hybridsearcher.errors import DocumentNotFoundError
+from hybridsearcher.embedding import Embedder, FastEmbedEmbedder, as_embedder
+from hybridsearcher.errors import (
+    DocumentNotFoundError,
+    HybridSearcherError,
+    IndexMismatchError,
+    MissingDependencyError,
+)
 from hybridsearcher.filters import Filter, compile_filter
 from hybridsearcher.store import MEMORY, Store
-from hybridsearcher.types import Document, SearchResult
+from hybridsearcher.types import Document, Explain, SearchResult
+
+if TYPE_CHECKING:
+    from hybridsearcher.vectors import ExactIndex, Matrix
 
 DEFAULT_LANGUAGE = "en"
+Mode = Literal["hybrid", "lexical", "dense"]
+_MODES = ("hybrid", "lexical", "dense")
+# Each retriever hands this many candidates to rank fusion, at least.
+_MIN_CANDIDATES = 50
 
 
 class HybridSearcher:
@@ -24,18 +37,28 @@ class HybridSearcher:
     Changes are written to disk immediately; there is no save step. Reopen the same path
     to get the same index back. Use ``":memory:"`` for a throwaway index.
 
-    ``language`` is the default language of documents that do not name their own. It is
-    stored in the index, so reopening a path without it keeps the previous default.
-    The object is safe to share between threads.
+    ``embedder`` is a fastembed model name or any object implementing
+    :class:`~hybridsearcher.embedding.Embedder`. Without one, the index is lexical-only
+    unless documents bring their own vectors. ``language`` is the default language of
+    documents that do not name their own; ``rrf_k`` is the RRF constant. Embedder and
+    language are stored in the index, so reopening a path without them keeps the earlier
+    settings. The object is safe to share between threads.
     """
 
     def __init__(
         self,
         path: str | os.PathLike[str] = MEMORY,
         *,
+        embedder: str | Embedder | None = None,
         language: str | None = None,
+        rrf_k: int = 60,
     ) -> None:
+        if rrf_k < 1:
+            raise ValueError("rrf_k must be at least 1")
         self._lock = threading.RLock()
+        self._rrf_k = rrf_k
+        self._dense: ExactIndex | None = None
+        self._dim: int | None = None
         self._store = Store(path)
         try:
             stored = self._store.get_meta("language")
@@ -43,9 +66,24 @@ class HybridSearcher:
             if self._language != stored:
                 with self._store.transaction():
                     self._store.set_meta("language", self._language)
+            self._embedder = self._resolve_embedder(embedder)
         except Exception:
             self._store.close()
             raise
+
+    def _resolve_embedder(self, embedder: str | Embedder | None) -> Embedder | None:
+        stored_name = self._store.get_meta("embedder")
+        if embedder is None:
+            if stored_name and self._store.get_meta("embedder_kind") == "fastembed":
+                return FastEmbedEmbedder(stored_name)
+            return None
+        resolved = as_embedder(embedder)
+        if stored_name and stored_name != resolved.name:
+            raise IndexMismatchError(
+                f"this index was built with embedder {stored_name!r}, not {resolved.name!r}. "
+                "Vectors from different models are not comparable; create a new index."
+            )
+        return resolved
 
     # -- lifecycle -----------------------------------------------------------------
 
@@ -73,13 +111,112 @@ class HybridSearcher:
         with self._lock:
             return isinstance(doc_id, str) and self._store.get(doc_id) is not None
 
+    # -- dense plumbing ------------------------------------------------------------
+
+    @staticmethod
+    def _vectors_module():
+        try:
+            from hybridsearcher import vectors
+        except ImportError as error:
+            raise MissingDependencyError("numpy", "dense", "Dense search") from error
+        return vectors
+
+    def _dimension(self) -> int | None:
+        if self._dim is None:
+            value = self._store.get_meta("dimension")
+            self._dim = int(value) if value else None
+        return self._dim
+
+    def _dense_index(self) -> ExactIndex | None:
+        """The in-memory vector index, built from the store on first use."""
+        if self._dense is None:
+            dimension = self._dimension()
+            if dimension is None:
+                return None
+            module = self._vectors_module()
+            index = module.ExactIndex(dimension)
+            for rowids, blobs in self._store.iter_vectors():
+                index.add(rowids, module.from_blobs(blobs, dimension))
+            self._dense = index
+        return self._dense
+
+    def _prepare_vectors(self, documents: Sequence[Document]) -> list[Matrix | None]:
+        """Unit-length vectors aligned with ``documents``: supplied, embedded, or None."""
+        missing = [i for i, document in enumerate(documents) if document.vector is None]
+        if len(missing) == len(documents) and (self._embedder is None or not documents):
+            return [None] * len(documents)
+        module = self._vectors_module()
+        prepared: list[Matrix | None] = [None] * len(documents)
+        for i, document in enumerate(documents):
+            if document.vector is not None:
+                prepared[i] = module.normalize_rows(document.vector)[0]
+        if self._embedder is not None and missing:
+            embedded = module.normalize_rows(
+                self._embedder.embed_documents([documents[i].text for i in missing])
+            )
+            if len(embedded) != len(missing):
+                raise HybridSearcherError("the embedder returned the wrong number of vectors")
+            for i, row in zip(missing, embedded, strict=True):
+                prepared[i] = row
+        self._check_dimensions(prepared)
+        return prepared
+
+    def _check_dimensions(self, prepared: Sequence[Matrix | None]) -> None:
+        dimensions = {vector.shape[0] for vector in prepared if vector is not None}
+        if len(dimensions) > 1:
+            raise ValueError("vectors in one batch must share a dimension")
+        stored = self._dimension()
+        if dimensions and stored is not None and dimensions != {stored}:
+            raise ValueError(
+                f"vector dimension {dimensions.pop()} does not match this index ({stored})"
+            )
+
+    @staticmethod
+    def _pairs(
+        rowids: Sequence[int], prepared: Sequence[Matrix | None]
+    ) -> list[tuple[int, Matrix]]:
+        """The ``(rowid, vector)`` pairs that actually have a vector."""
+        return [
+            (rowid, vector)
+            for rowid, vector in zip(rowids, prepared, strict=True)
+            if vector is not None
+        ]
+
+    def _write_vectors(self, rowids: Sequence[int], prepared: Sequence[Matrix | None]) -> None:
+        """Persist vectors and the settings they imply. Call inside a transaction."""
+        pairs = self._pairs(rowids, prepared)
+        if not pairs:
+            return
+        module = self._vectors_module()
+        self._store.put_vectors(
+            [rowid for rowid, _ in pairs], [module.to_blob(vector) for _, vector in pairs]
+        )
+        if self._store.get_meta("dimension") is None:
+            self._store.set_meta("dimension", str(pairs[0][1].shape[0]))
+        if self._embedder is not None and self._store.get_meta("embedder") is None:
+            kind = "fastembed" if isinstance(self._embedder, FastEmbedEmbedder) else "custom"
+            self._store.set_meta("embedder", self._embedder.name)
+            self._store.set_meta("embedder_kind", kind)
+
+    def _index_vectors(self, rowids: Sequence[int], prepared: Sequence[Matrix | None]) -> None:
+        """Mirror committed vectors into the in-memory index, if it is loaded."""
+        self._dim = None
+        pairs = self._pairs(rowids, prepared)
+        if self._dense is None or not pairs:
+            return
+        import numpy as np
+
+        self._dense.add([rowid for rowid, _ in pairs], np.stack([vector for _, vector in pairs]))
+
     # -- documents -----------------------------------------------------------------
 
     def add_documents(self, documents: Iterable[Document | Mapping[str, Any]]) -> int:
         """Index documents, given as Document objects or dicts with ``id`` and ``text``.
 
-        All documents are added or none are: a duplicate id raises DuplicateDocumentError
-        and leaves the index unchanged. Returns the number of documents added.
+        Documents without a ``vector`` are embedded when an embedder is configured and
+        stay lexical-only otherwise. All documents are added or none are: a duplicate id
+        raises DuplicateDocumentError and leaves the index unchanged. Returns the number
+        of documents added.
         """
         prepared = [Document.coerce(document) for document in documents]
         if not prepared:
@@ -89,11 +226,16 @@ class HybridSearcher:
             for document in prepared:
                 language = resolve_language(document.language or self._language)
                 analyzed.append((document, language, get_analyzer(language).terms(document.text)))
+            vectors = self._prepare_vectors(prepared)
             with self._store.transaction():
-                for document, language, terms in analyzed:
+                rowids = [
                     self._store.insert(
                         document.id, document.text, language, document.metadata, terms
                     )
+                    for document, language, terms in analyzed
+                ]
+                self._write_vectors(rowids, vectors)
+            self._index_vectors(rowids, vectors)
         return len(prepared)
 
     def update(
@@ -103,8 +245,14 @@ class HybridSearcher:
         text: str | None = None,
         metadata: dict[str, Any] | None = None,
         language: str | None = None,
+        vector: Sequence[float] | None = None,
     ) -> None:
-        """Change a document. Fields left as None keep their value; metadata is replaced."""
+        """Change a document. Fields left as None keep their value; metadata is replaced.
+
+        Changing ``text`` re-embeds the document when an embedder is configured. Without
+        one, a document that has a vector needs a new ``vector`` along with the new text,
+        because the old one would no longer describe it.
+        """
         with self._lock:
             existing = self._store.get(doc_id)
             if existing is None:
@@ -113,14 +261,32 @@ class HybridSearcher:
             new_language = existing.language if language is None else resolve_language(language)
             new_metadata = existing.metadata if metadata is None else metadata
             terms = get_analyzer(new_language).terms(new_text)
+            prepared: list[Matrix | None] = [None]
+            if vector is not None or (text is not None and text != existing.text):
+                if (
+                    vector is None
+                    and self._embedder is None
+                    and existing.rowid in self._store.get_vectors([existing.rowid])
+                ):
+                    raise HybridSearcherError(
+                        f"document {doc_id!r} has a vector that its new text no longer "
+                        "describes; pass vector= with the new text"
+                    )
+                prepared = self._prepare_vectors([Document(doc_id, new_text, vector=vector)])
             with self._store.transaction():
                 self._store.update(existing.rowid, new_text, new_language, new_metadata, terms)
+                self._write_vectors([existing.rowid], prepared)
+            self._index_vectors([existing.rowid], prepared)
 
     def delete(self, ids: str | Iterable[str]) -> int:
         """Delete documents by id. Unknown ids are ignored. Returns how many were removed."""
         id_list = [ids] if isinstance(ids, str) else list(ids)
-        with self._lock, self._store.transaction():
-            return len(self._store.delete(id_list))
+        with self._lock:
+            with self._store.transaction():
+                rowids = self._store.delete(id_list)
+            if self._dense is not None:
+                self._dense.remove(rowids)
+        return len(rowids)
 
     def get(self, doc_id: str) -> Document | None:
         """Return the stored document, or None."""
@@ -132,34 +298,97 @@ class HybridSearcher:
 
     # -- search --------------------------------------------------------------------
 
+    def _choose_mode(self, mode: Mode | None, query_vector: Sequence[float] | None) -> Mode:
+        if mode is not None:
+            if mode not in _MODES:
+                raise ValueError(f"mode must be one of {_MODES}, got {mode!r}")
+            return mode
+        can_embed = query_vector is not None or self._embedder is not None
+        return "hybrid" if can_embed and self._dimension() is not None else "lexical"
+
+    def _query_vector(self, query: str, query_vector: Sequence[float] | None) -> Matrix:
+        module = self._vectors_module()
+        if query_vector is not None:
+            return module.normalize_rows(query_vector)[0]
+        if self._embedder is None:
+            stored = self._store.get_meta("embedder")
+            if stored:
+                hint = f"this index was built with embedder {stored!r}; pass it as embedder="
+            else:
+                hint = "pass embedder= when creating the searcher"
+            raise HybridSearcherError(
+                f"dense search needs a query vector. {hint}, or give query_vector=."
+            )
+        return module.normalize_rows(self._embedder.embed_query(query))[0]
+
     def search(
         self,
         query: str,
         *,
         top_k: int = 10,
         filter: Filter | None = None,
+        mode: Mode | None = None,
+        query_vector: Sequence[float] | None = None,
         language: str | None = None,
+        explain: bool = False,
     ) -> list[SearchResult]:
-        """BM25 search, best match first.
+        """Search, best match first.
+
+        ``mode`` picks the retrievers: ``"lexical"`` (BM25), ``"dense"`` (cosine) or
+        ``"hybrid"`` (both, fused with RRF). By default it is hybrid when a query vector
+        can be produced and the index holds vectors, lexical otherwise. ``score`` is the
+        RRF score for hybrid, the BM25 score or cosine for single modes.
 
         The query is analyzed in every language present in the index, or only in
         ``language`` when given, so one index can hold documents in several languages.
         ``filter`` restricts results by metadata, see :mod:`hybridsearcher.filters`.
+        ``explain=True`` fills ``SearchResult.explain`` with each retriever's rank and score.
         """
         if top_k < 1:
             raise ValueError("top_k must be at least 1")
         condition, params = compile_filter(filter)
         with self._lock:
-            languages = (
-                [resolve_language(language)]
-                if language
-                else self._store.languages() or [self._language]
-            )
-            terms = [term for code in languages for term in get_analyzer(code).terms(query)]
-            hits = lexical.search(self._store, terms, top_k, condition, params)
-            documents = self._store.fetch([rowid for rowid, _ in hits])
-        return [
-            SearchResult(doc.id, doc.text, score, doc.metadata)
-            for rowid, score in hits
-            if (doc := documents.get(rowid)) is not None
-        ]
+            chosen = self._choose_mode(mode, query_vector)
+            limit = top_k if chosen != "hybrid" else max(top_k * 4, _MIN_CANDIDATES)
+            lexical_hits: list[tuple[int, float]] = []
+            dense_hits: list[tuple[int, float]] = []
+            if chosen in ("lexical", "hybrid"):
+                languages = (
+                    [resolve_language(language)]
+                    if language
+                    else self._store.languages() or [self._language]
+                )
+                terms = [term for code in languages for term in get_analyzer(code).terms(query)]
+                lexical_hits = lexical.search(self._store, terms, limit, condition, params)
+            if chosen in ("dense", "hybrid"):
+                vector = self._query_vector(query, query_vector)
+                index = self._dense_index()
+                if index is not None:
+                    allowed = self._store.filter_rowids(condition, params) if filter else None
+                    dense_hits = index.search(vector, limit, allowed)
+            if chosen == "lexical":
+                ranked = lexical_hits
+            elif chosen == "dense":
+                ranked = dense_hits
+            else:
+                fused = fusion.rrf(
+                    [[rowid for rowid, _ in lexical_hits], [rowid for rowid, _ in dense_hits]],
+                    self._rrf_k,
+                )
+                ranked = fused
+            top = ranked[:top_k]
+            documents = self._store.fetch([rowid for rowid, _ in top])
+        lexical_info = {rowid: (rank, score) for rank, (rowid, score) in enumerate(lexical_hits, 1)}
+        dense_info = {rowid: (rank, score) for rank, (rowid, score) in enumerate(dense_hits, 1)}
+        results = []
+        for rowid, score in top:
+            document = documents.get(rowid)
+            if document is None:
+                continue
+            why = None
+            if explain:
+                lex_rank, lex_score = lexical_info.get(rowid, (None, None))
+                den_rank, den_score = dense_info.get(rowid, (None, None))
+                why = Explain(lex_rank, lex_score, den_rank, den_score)
+            results.append(SearchResult(document.id, document.text, score, document.metadata, why))
+        return results
