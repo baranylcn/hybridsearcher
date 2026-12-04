@@ -1,0 +1,21 @@
+# Benchmarks
+
+Two scripts, both reproducible. Results are committed in `results/`; datasets and caches
+are not.
+
+```
+pip install -e ".[all]" --group bench
+python benchmarks/perf.py        # synthetic: indexing, latency, memory, disk
+python benchmarks/quality.py     # XQuAD: retrieval quality in 12 languages
+```
+
+| script | measures | data |
+|---|---|---|
+| `perf.py` | indexing speed, p50/p95 query latency, RSS, disk, ANN recall, single-document add/update/delete | generated: Zipf-distributed pseudo-words, clustered random vectors |
+| `quality.py` | MRR / nDCG / recall@10 of lexical, dense and hybrid search, and of the analyzers | [XQuAD](https://github.com/google-deepmind/xquad), downloaded to `datasets/` |
+
+`perf.py` runs every configuration in its own process so memory readings are not mixed.
+Dense and hybrid latencies exclude embedding time, which depends on the model.
+
+The tables in `results/` name the machine, Python version and package versions they were
+produced with. Numbers from another machine will differ; compare ratios, not totals.
