@@ -156,3 +156,12 @@ def test_documents_survive_reopening(tmp_path):
     with HybridSearcher(path) as second:
         assert len(second) == 1
         assert ids(second.search("persistent")) == ["a"]
+
+
+@pytest.mark.parametrize(("language", "expected"), [("en", 1), ("generic", 20), ("th", 20)])
+def test_pruning_spares_languages_indexed_as_syllables_or_bigrams(monkeypatch, language, expected):
+    monkeypatch.setattr("hybridsearcher.lexical.PRUNE_MIN_DOCS", 10)
+    texts = ["aaa bbb" if i == 19 else f"aaa filler{i}" for i in range(20)]
+    with HybridSearcher(language=language) as instance:
+        instance.add_documents([{"id": f"d{i}", "text": text} for i, text in enumerate(texts)])
+        assert len(instance.search("aaa bbb", mode="lexical", top_k=50)) == expected

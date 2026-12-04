@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from hybridsearcher import evaluate as evaluation
 from hybridsearcher import fusion, lexical
 from hybridsearcher.analysis import get_analyzer, resolve_language
+from hybridsearcher.analysis.languages import strategy_for
 from hybridsearcher.embedding import Embedder, FastEmbedEmbedder, as_embedder
 from hybridsearcher.errors import (
     DocumentNotFoundError,
@@ -33,6 +34,8 @@ _MODES = ("hybrid", "lexical", "dense")
 _INDEX_KINDS = ("auto", "exact", "ann")
 # Each retriever hands this many candidates to rank fusion, at least.
 _MIN_CANDIDATES = 50
+# Strategies whose index terms are syllables or bigrams: frequent terms stay in the query.
+_UNPRUNED_STRATEGIES = frozenset({"bigram", "plain"})
 
 
 class HybridSearcher:
@@ -451,8 +454,14 @@ class HybridSearcher:
                     if language
                     else self._store.languages() or [self._language]
                 )
-                terms = [term for code in languages for term in get_analyzer(code).terms(query)]
-                lexical_hits = lexical.search(self._store, terms, limit, condition, params)
+                terms: list[str] = []
+                keep: set[str] = set()
+                for code in languages:
+                    found = get_analyzer(code).terms(query)
+                    terms.extend(found)
+                    if strategy_for(code).kind in _UNPRUNED_STRATEGIES:
+                        keep.update(found)
+                lexical_hits = lexical.search(self._store, terms, limit, condition, params, keep)
             if chosen in ("dense", "hybrid"):
                 vector = self._query_vector(query, query_vector)
                 index = self._dense_index()

@@ -52,6 +52,16 @@ def test_frequent_terms_are_pruned_on_large_indexes(monkeypatch):
     assert [store.fetch([r])[r].id for r, _ in hits] == ["d19"]
 
 
+def test_kept_terms_survive_pruning(monkeypatch):
+    store = build_store(monkeypatch, COMMON_DOCS)
+    assert lexical.prune_frequent_terms(store, ["common", "special"], keep={"common"}) == [
+        "common",
+        "special",
+    ]
+    hits = search(store, ["common", "special"], 50, keep={"common"})
+    assert len(hits) == 20
+
+
 def test_rarest_term_is_kept_when_every_term_is_frequent(monkeypatch):
     store = build_store(monkeypatch, [f"alpha beta {i % 2}" for i in range(20)])
     assert lexical.prune_frequent_terms(store, ["alpha", "beta"]) == ["alpha"]
