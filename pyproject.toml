@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Text Processing :: Indexing",
     "Typing :: Typed",
 ]
-dependencies = ["snowballstemmer>=2.2"]
+dependencies = ["snowballstemmer>=3.0"]
 
 [project.optional-dependencies]
 dense = ["numpy>=1.24"]

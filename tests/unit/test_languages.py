@@ -35,7 +35,22 @@ def test_unknown_language_points_to_generic():
 def test_supported_languages_cover_the_documented_set():
     codes = supported_languages()
     assert codes == sorted(codes)
-    for code in ("en", "tr", "de", "ru", "ar", "hi", "zh", "ja", "ko", "th", "generic"):
+    for code in (
+        "en",
+        "tr",
+        "de",
+        "ru",
+        "ar",
+        "hi",
+        "pl",
+        "cs",
+        "uk",
+        "zh",
+        "ja",
+        "ko",
+        "th",
+        "generic",
+    ):
         assert code in codes
 
 
