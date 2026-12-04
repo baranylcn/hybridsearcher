@@ -1,4 +1,4 @@
-"""hybridsearcher: lightweight hybrid search for any language."""
+"""hybridsearcher: hybrid search without the stack."""
 
 from hybridsearcher.embedding import Embedder, FastEmbedEmbedder
 from hybridsearcher.errors import (

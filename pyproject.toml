@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "hybridsearcher"
 dynamic = ["version"]
-description = "Lightweight hybrid search for any language: BM25, dense vectors and rank fusion in one SQLite file."
+description = "Hybrid search without the stack: BM25 and vectors in one SQLite file, analyzed per language. No server, no PyTorch, no glue code."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
