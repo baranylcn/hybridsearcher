@@ -1,0 +1,115 @@
+{
+  "environment": {
+    "hybridsearcher": "0.1.0",
+    "python": "3.13.0",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "processor": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "logical_cores": 8,
+    "ram_gb": 17.0
+  },
+  "dim": 384,
+  "sizes": {
+    "1000": {
+      "build": {
+        "index_seconds": 1.4569865999510512,
+        "docs_per_second": 686.3481105684815,
+        "disk_mb": 3.674112,
+        "build_rss_delta_mb": 19.382272
+      },
+      "exact": {
+        "open_and_first_dense_query_seconds": 0.024416000000201166,
+        "lexical_p50_ms": 3.3335,
+        "lexical_p95_ms": 4.4437549999999995,
+        "dense_p50_ms": 0.34525,
+        "dense_p95_ms": 0.64952,
+        "hybrid_p50_ms": 4.3218,
+        "hybrid_p95_ms": 5.920904999999999,
+        "rss_delta_mb": 7.385087999999996,
+        "add_one_p50_ms": 0.8073,
+        "update_one_p50_ms": 0.7452000000000001,
+        "delete_one_p50_ms": 0.49119999999999997,
+        "disk_mb": 3.997696
+      },
+      "ann": {
+        "open_and_first_dense_query_seconds": 0.5792990999761969,
+        "lexical_p50_ms": 4.15615,
+        "lexical_p95_ms": 5.694099999999998,
+        "dense_p50_ms": 0.38505,
+        "dense_p95_ms": 0.754815,
+        "hybrid_p50_ms": 4.60665,
+        "hybrid_p95_ms": 6.72455499999999,
+        "rss_delta_mb": 16.232447999999998,
+        "ann_recall_at_10": 1.0,
+        "disk_mb": 5.68148
+      }
+    },
+    "10000": {
+      "build": {
+        "index_seconds": 9.078291799989529,
+        "docs_per_second": 1101.52881404534,
+        "disk_mb": 36.114432,
+        "build_rss_delta_mb": 23.363584000000003
+      },
+      "exact": {
+        "open_and_first_dense_query_seconds": 0.12361759995110333,
+        "lexical_p50_ms": 3.2693,
+        "lexical_p95_ms": 9.993299999999998,
+        "dense_p50_ms": 1.20145,
+        "dense_p95_ms": 1.7237749999999998,
+        "hybrid_p50_ms": 4.83975,
+        "hybrid_p95_ms": 10.919634999999998,
+        "rss_delta_mb": 22.286336000000006,
+        "add_one_p50_ms": 0.7807,
+        "update_one_p50_ms": 0.80915,
+        "delete_one_p50_ms": 0.54785,
+        "disk_mb": 36.950016
+      },
+      "ann": {
+        "open_and_first_dense_query_seconds": 3.0452459999360144,
+        "lexical_p50_ms": 4.6819500000000005,
+        "lexical_p95_ms": 12.474635,
+        "dense_p50_ms": 1.13495,
+        "dense_p95_ms": 1.6799149999999998,
+        "hybrid_p50_ms": 5.80395,
+        "hybrid_p95_ms": 13.677994999999994,
+        "rss_delta_mb": 33.693695999999996,
+        "ann_recall_at_10": 0.9985,
+        "disk_mb": 53.794192
+      }
+    },
+    "100000": {
+      "build": {
+        "index_seconds": 72.09781339997426,
+        "docs_per_second": 1387.0046161488124,
+        "disk_mb": 359.600128,
+        "build_rss_delta_mb": 24.076287999999998
+      },
+      "exact": {
+        "open_and_first_dense_query_seconds": 1.1650237999856472,
+        "lexical_p50_ms": 26.43855,
+        "lexical_p95_ms": 96.66543999999992,
+        "dense_p50_ms": 8.2202,
+        "dense_p95_ms": 16.297744999999995,
+        "hybrid_p50_ms": 39.07855,
+        "hybrid_p95_ms": 119.477565,
+        "rss_delta_mb": 162.148352,
+        "add_one_p50_ms": 1.5869,
+        "update_one_p50_ms": 1.5208,
+        "delete_one_p50_ms": 0.96365,
+        "disk_mb": 359.600128
+      },
+      "ann": {
+        "open_and_first_dense_query_seconds": 44.90499329997692,
+        "lexical_p50_ms": 29.58195,
+        "lexical_p95_ms": 109.72358999999996,
+        "dense_p50_ms": 1.7983,
+        "dense_p95_ms": 2.770505,
+        "hybrid_p50_ms": 32.4019,
+        "hybrid_p95_ms": 115.65455999999999,
+        "rss_delta_mb": 197.832704,
+        "ann_recall_at_10": 0.9995,
+        "disk_mb": 528.061348
+      }
+    }
+  }
+}
