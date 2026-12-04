@@ -1,4 +1,4 @@
-"""hybridsearcher: hybrid search that does not assume English."""
+"""hybridsearcher: lightweight hybrid search for any language."""
 
 from hybridsearcher.embedding import Embedder, FastEmbedEmbedder
 from hybridsearcher.errors import (

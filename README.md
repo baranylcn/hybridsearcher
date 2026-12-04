@@ -1,7 +1,7 @@
 # hybridsearcher
 
-Hybrid search that doesn't assume English. BM25 and dense vectors in a single SQLite file,
-with per-document language analysis. No service to run, no PyTorch.
+Lightweight hybrid search for any language: BM25, dense vectors and rank fusion in one
+SQLite file. Each document is analyzed in its own language. No service to run, no PyTorch.
 
 ```python
 from hybridsearcher import HybridSearcher
