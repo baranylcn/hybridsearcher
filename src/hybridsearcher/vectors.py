@@ -117,16 +117,21 @@ class ExactIndex:
         self._size = end
 
     def remove(self, keys: Iterable[int]) -> int:
-        """Delete keys, ignoring unknown ones. Returns how many were removed."""
+        """Delete keys, ignoring unknown ones. Returns how many were removed.
+
+        Holes are filled with rows taken from the end, so the cost follows the number of
+        keys removed rather than the size of the index. Row order is not preserved.
+        """
         key_array = np.fromiter(keys, dtype=np.int64)
         drop = np.isin(self._keys[: self._size], key_array)
         removed = int(drop.sum())
         if removed:
-            keep = ~drop
-            kept = int(keep.sum())
-            self._vectors[:kept] = self._vectors[: self._size][keep]
-            self._keys[:kept] = self._keys[: self._size][keep]
-            self._size = kept
+            new_size = self._size - removed
+            holes = np.flatnonzero(drop[:new_size])
+            movers = new_size + np.flatnonzero(~drop[new_size:])
+            self._vectors[holes] = self._vectors[movers]
+            self._keys[holes] = self._keys[movers]
+            self._size = new_size
         return removed
 
     def search(

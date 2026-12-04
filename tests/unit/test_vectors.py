@@ -93,3 +93,29 @@ def test_shape_mismatches_are_rejected():
         index.add([1], normalize_rows([[1, 2, 3]]))
     with pytest.raises(ValueError, match="dimension"):
         index.search(unit(1, 2, 3), 1)
+
+
+def test_remove_keeps_every_surviving_vector_attached_to_its_key():
+    rng = np.random.default_rng(5)
+    vectors = normalize_rows(rng.standard_normal((200, 8)))
+    index = ExactIndex(8)
+    index.add(range(200), vectors)
+    doomed = [0, 1, 50, 198, 199, 100, 101, 102]
+    assert index.remove(doomed) == len(doomed)
+    assert len(index) == 200 - len(doomed)
+    for key in range(200):
+        hits = index.search(vectors[key], 1)
+        if key in doomed:
+            assert hits[0][0] not in doomed
+        else:
+            assert hits[0][0] == key
+            assert hits[0][1] == pytest.approx(1.0, abs=1e-5)
+
+
+def test_remove_everything_and_reuse():
+    index = make_index()
+    assert index.remove([10, 20, 30]) == 3
+    assert len(index) == 0
+    assert index.search(unit(1, 0), 3) == []
+    index.add([7], normalize_rows([[1, 0]]))
+    assert [key for key, _ in index.search(unit(1, 0), 3)] == [7]
