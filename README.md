@@ -1,22 +1,45 @@
 # hybridsearcher
 
+[![PyPI](https://img.shields.io/pypi/v/hybridsearcher)](https://pypi.org/project/hybridsearcher/)
+[![Python](https://img.shields.io/pypi/pyversions/hybridsearcher)](https://pypi.org/project/hybridsearcher/)
+[![CI](https://github.com/baranylcn/hybridsearcher/actions/workflows/ci.yml/badge.svg)](https://github.com/baranylcn/hybridsearcher/actions/workflows/ci.yml)
+[![License](https://img.shields.io/pypi/l/hybridsearcher)](LICENSE)
+
 Hybrid search without the stack: BM25 and vectors in one SQLite file, analyzed per
 language. No server, no PyTorch, no glue code.
 
 Add, update and delete documents in place, search in 38 languages, and measure the result
 with `evaluate()`.
 
+One index, four languages, each query found in its own language:
+
 ```python
 from hybridsearcher import HybridSearcher
 
-with HybridSearcher("notes.db") as searcher:
-    searcher.add_documents([
-        {"id": "1", "text": "Hunde sind wunderbare Haustiere.", "language": "de"},
-        {"id": "2", "text": "Dogs are wonderful pets."},
-    ])
-    for hit in searcher.search("Haustier", top_k=3):
-        print(hit.score, hit.id, hit.text)
+documents = [
+    {"id": "beijing", "text": "北京是中国的首都，有三千年的历史。", "language": "zh"},
+    {"id": "moscow", "text": "Москва является столицей России.", "language": "ru"},
+    {"id": "berlin", "text": "Die Hauptstadt von Deutschland ist Berlin.", "language": "de"},
+    {"id": "paris", "text": "Paris is the capital of France."},
+]
+
+with HybridSearcher("demo.db") as searcher:
+    searcher.add_documents(documents)
+    for query in ["首都", "столица", "Hauptstädte", "capitals"]:
+        print(query, [hit.id for hit in searcher.search(query, top_k=1)])
 ```
+
+```
+首都 ['beijing']
+столица ['moscow']
+Hauptstädte ['berlin']
+capitals ['paris']
+```
+
+The same documents analyzed as English, which is what a search stack tuned for English does,
+find nothing for the Chinese and Russian queries (`[]`). Chinese has no spaces to split
+on, and Russian needs its own stemming. On a real benchmark that gap is the difference
+between 0.110 and 0.955 MRR for Chinese ([measured](#measured)).
 
 That is the whole setup. The file is the index: every call is saved, and opening the same
 path later searches the same documents.
