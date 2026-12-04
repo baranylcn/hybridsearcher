@@ -134,11 +134,25 @@ Queries typed without accents also work: Turkish `cocuk` finds `çocuk` with no 
 (0.939), where the Snowball stemmer alone drops from 0.923 to 0.898.
 [Tables for all 12 languages](benchmarks/results).
 
-**Hybrid is not always better.** On XQuAD, BM25 beats the small multilingual MiniLM model in
-every language, and hybrid lands in between. Questions there share many words with their
-paragraph, and 240 documents is a small corpus, so read the comparisons and not the
-totals. Dense search earns its place on paraphrased and cross-language queries and with
-stronger models. That is what `evaluate()` is for.
+**Hybrid is not always better.** With the small multilingual MiniLM model used in these
+benchmarks, hybrid beat both of its retrievers in only 2 of 22 comparisons. Within one
+language on XQuAD, BM25 wins in all 12 and hybrid lands a little below it (0.943 against
+0.957 in English), because questions share many words with their paragraphs. Across
+languages, lexical search can only match names and numbers, so dense wins and the weak
+lexical side pulls hybrid down:
+
+| questions | paragraphs | lexical | dense | hybrid |
+|---|---|---:|---:|---:|
+| English | Turkish | 0.377 | 0.812 | 0.615 |
+| English | Russian | 0.140 | 0.804 | 0.522 |
+| English | Chinese | 0.118 | 0.798 | 0.501 |
+| Turkish | English | 0.379 | 0.767 | 0.733 |
+| Russian | English | 0.131 | 0.777 | 0.801 |
+
+Rank fusion weights both retrievers equally, so hybrid is a safe default when you don't
+know which side suits your data, not a guaranteed win. 240 documents is a small corpus:
+read the comparisons, not the totals. Measure with `evaluate()`, and pass
+`mode="lexical"` or `mode="dense"` when you know better.
 
 **Speed.** A synthetic 100,000-document index on a laptop CPU (8 cores):
 

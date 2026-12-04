@@ -121,9 +121,12 @@ so BM25 scores and cosine similarities never need to be put on one scale.
 
 Hybrid is not automatically better. On XQuAD, a small corpus of extractive questions that
 share many words with their paragraph, BM25 beats a small multilingual MiniLM model in all
-12 languages and hybrid lands between the two (`benchmarks/results/quality.md`). Dense
-retrieval earns its place on paraphrase and cross-language queries, and with stronger
-models. That is why `evaluate()` exists: measure on your own queries.
+12 languages and hybrid lands a little below BM25 (`benchmarks/results/quality.md`). Across
+languages (`benchmarks/results/crosslingual.md`) dense wins by a wide margin and hybrid
+falls in between, because RRF weights both retrievers equally and a lexical side that only
+matches names and numbers adds noise. Over the 22 comparisons hybrid beat both retrievers
+twice. It is the robust choice when the better retriever is unknown, and `mode=` and
+`evaluate()` are there for when it is known. Weighted fusion is a possible later addition.
 
 ## Embeddings
 
