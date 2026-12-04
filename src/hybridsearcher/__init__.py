@@ -14,7 +14,7 @@ from hybridsearcher.evaluate import Evaluation, Metrics
 from hybridsearcher.searcher import HybridSearcher
 from hybridsearcher.types import Document, Explain, SearchResult
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "Document",
