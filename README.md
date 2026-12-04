@@ -220,6 +220,11 @@ it. [Design notes](docs/design.md) explain the choices and what was measured to 
 Distributed search, a reranker, RAG orchestration. It is a search
 library, not a framework.
 
+## Contributing
+
+Bug reports, fixes, languages and benchmarks are welcome. [CONTRIBUTING.md](CONTRIBUTING.md)
+covers setup, the checks CI runs and how commits and pull requests are expected to look.
+
 ## License
 
 MIT
