@@ -8,10 +8,10 @@ from hybridsearcher import HybridSearcher
 
 with HybridSearcher("notes.db") as searcher:
     searcher.add_documents([
-        {"id": "1", "text": "Köpekler harika evcil hayvanlardır.", "language": "tr"},
+        {"id": "1", "text": "Hunde sind wunderbare Haustiere.", "language": "de"},
         {"id": "2", "text": "Dogs are wonderful pets."},
     ])
-    for hit in searcher.search("evcil hayvan", top_k=3):
+    for hit in searcher.search("Haustier", top_k=3):
         print(hit.score, hit.id, hit.text)
 ```
 
@@ -25,9 +25,8 @@ code, then tune everything for English. hybridsearcher is one class that does al
 and it treats language as a first-class property of a document.
 
 - **Language-correct by default.** Text is analyzed per language: Snowball stemming for 32
-  languages, a measured 5-character prefix for Turkish (with the dotted and dotless `I`
-  handled), character bigrams for Chinese, Japanese, Korean and Thai. One index can hold
-  several languages; a query is analyzed once for each.
+  languages, character bigrams for Chinese, Japanese, Korean and Thai, and a tuned analyzer
+  for Turkish. One index can hold several languages; a query is analyzed once for each.
 - **Real incremental updates.** `add_documents`, `update` and `delete` change the index in
   place. Nothing is rebuilt, and a crash cannot leave documents and vectors disagreeing.
 - **Explainable and measurable.** `explain=True` shows what BM25 and the vectors each
@@ -131,9 +130,9 @@ for lexical search with an English analyzer versus the matching one:
 | Chinese | 0.110 | 0.955 |
 | Thai | 0.230 | 0.912 |
 
-Turkish queries typed without Turkish letters (`cocuk` for `çocuk`) score the same as normal
-ones, 0.939. The Snowball Turkish stemmer drops from 0.923 to 0.898 on them.
-[All 12 languages and the Turkish analyzer comparison](benchmarks/results).
+Queries typed without accents also work: Turkish `cocuk` finds `çocuk` with no loss
+(0.939), where the Snowball stemmer alone drops from 0.923 to 0.898.
+[Tables for all 12 languages](benchmarks/results).
 
 **Hybrid is not always better.** On XQuAD, BM25 beats the small multilingual MiniLM model in
 every language, and hybrid lands in between. Questions there share many words with their
