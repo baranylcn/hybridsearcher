@@ -2,6 +2,8 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 
 def run(code: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
@@ -49,6 +51,7 @@ def test_vectors_without_numpy_give_an_install_hint():
 
 
 def test_ann_without_usearch_gives_an_install_hint():
+    pytest.importorskip("numpy")
     result = run(
         """
         import sys
