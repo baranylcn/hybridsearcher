@@ -49,7 +49,7 @@ _SNOWBALL_CODES = {
 }
 
 # Turkish is agglutinative. On XQuAD-tr, a 5-character prefix beat the Snowball stemmer
-# (MRR 0.940 vs 0.924) and, unlike it, is unaffected by queries typed without Turkish
+# (MRR 0.941 vs 0.923) and, unlike it, is unaffected by queries typed without Turkish
 # letters. See docs/design.md.
 _PREFIX_LENGTHS = {"tr": 5}
 
