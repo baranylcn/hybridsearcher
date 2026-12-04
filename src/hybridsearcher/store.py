@@ -36,6 +36,7 @@ CREATE TABLE docs (
     metadata TEXT NOT NULL
 );
 CREATE VIRTUAL TABLE fts USING fts5(terms, tokenize='ascii');
+CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, 'row');
 CREATE TABLE vectors (rowid INTEGER PRIMARY KEY, vec BLOB NOT NULL);
 """
 
@@ -74,6 +75,9 @@ class Store:
         if not self.in_memory:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        self._doc_count: int | None = None
+        self._frequencies: dict[str, int] = {}
+        self._frequencies_at = 0
         try:
             self._check_capabilities()
             if not self.in_memory:
@@ -129,8 +133,12 @@ class Store:
     @contextmanager
     def transaction(self) -> Iterator[None]:
         """Commit on success, roll back on error. Do not nest."""
-        with self._conn:
-            yield
+        try:
+            with self._conn:
+                yield
+        except BaseException:
+            self._doc_count = None  # the cached count may include rolled-back inserts
+            raise
 
     # -- settings ------------------------------------------------------------------
 
@@ -161,6 +169,8 @@ class Store:
             raise DuplicateDocumentError(f"document {doc_id!r} already exists") from error
         rowid = cursor.lastrowid
         assert rowid is not None
+        if self._doc_count is not None:
+            self._doc_count += 1
         self._conn.execute("INSERT INTO fts (rowid, terms) VALUES (?, ?)", (rowid, " ".join(terms)))
         return rowid
 
@@ -192,6 +202,8 @@ class Store:
             self._conn.execute(f"DELETE FROM docs WHERE rowid IN ({marks})", chunk)
             self._conn.execute(f"DELETE FROM fts WHERE rowid IN ({marks})", chunk)
             self._conn.execute(f"DELETE FROM vectors WHERE rowid IN ({marks})", chunk)
+        if self._doc_count is not None:
+            self._doc_count -= len(rowids)
         return rowids
 
     def get(self, doc_id: str) -> StoredDocument | None:
@@ -214,7 +226,11 @@ class Store:
         return found
 
     def count(self) -> int:
-        return self._conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+        """Number of documents. Counted once, then tracked, because COUNT(*) scans."""
+        if self._doc_count is None:
+            count: int = self._conn.execute("SELECT COUNT(*) FROM docs").fetchone()[0]
+            self._doc_count = count
+        return self._doc_count
 
     def languages(self) -> list[str]:
         rows = self._conn.execute("SELECT DISTINCT language FROM docs ORDER BY language")
@@ -237,6 +253,28 @@ class Store:
             [match, *params, limit],
         ).fetchall()
         return [(rowid, -rank) for rowid, rank in rows]
+
+    def document_frequencies(self, terms: Sequence[str]) -> dict[str, int]:
+        """How many documents contain each term. Cached, and allowed to go a little stale.
+
+        Reading a frequent term's frequency walks its whole posting list, so results are
+        remembered. The cache is dropped once the collection has grown or shrunk by a
+        quarter, which is far more often than frequencies change enough to matter.
+        """
+        total = self.count()
+        if abs(total - self._frequencies_at) > 0.25 * max(self._frequencies_at, 1):
+            self._frequencies = {}
+            self._frequencies_at = total
+        missing = [term for term in dict.fromkeys(terms) if term not in self._frequencies]
+        for chunk in _chunks(missing):
+            rows = self._conn.execute(
+                f"SELECT term, doc FROM fts_vocab WHERE term IN ({_placeholders(len(chunk))})",
+                chunk,
+            )
+            found = dict(rows)
+            for term in chunk:
+                self._frequencies[term] = found.get(term, 0)
+        return {term: self._frequencies[term] for term in terms}
 
     # -- vectors -------------------------------------------------------------------
 

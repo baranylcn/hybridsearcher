@@ -160,3 +160,22 @@ def test_unknown_schema_version_is_rejected(tmp_path):
     first.close()
     with pytest.raises(IndexMismatchError, match="schema version"):
         Store(path)
+
+
+def test_document_count_stays_correct_through_inserts_deletes_and_rollbacks(store):
+    with store.transaction():
+        put(store, "a", "one")
+        put(store, "b", "two")
+    assert store.count() == 2
+    with store.transaction():
+        store.delete(["a"])
+    assert store.count() == 1
+
+    def failing_batch():
+        with store.transaction():
+            put(store, "c", "three")
+            put(store, "b", "duplicate")
+
+    with pytest.raises(DuplicateDocumentError):
+        failing_batch()
+    assert store.count() == 1
