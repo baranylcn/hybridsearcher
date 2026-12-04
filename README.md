@@ -45,8 +45,7 @@ pip install "hybridsearcher[ann]"          # + usearch, approximate search for h
 pip install "hybridsearcher[all]"
 ```
 
-Python 3.10 or newer. Until the first release is on PyPI, install from GitHub:
-`pip install "git+https://github.com/baranylcn/hybridsearcher"`.
+Python 3.10 or newer.
 
 ## Usage
 
