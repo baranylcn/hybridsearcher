@@ -35,6 +35,7 @@ CREATE TABLE docs (
     language TEXT NOT NULL,
     metadata TEXT NOT NULL
 );
+CREATE INDEX docs_language ON docs (language);
 CREATE VIRTUAL TABLE fts USING fts5(terms, tokenize='ascii');
 CREATE VIRTUAL TABLE fts_vocab USING fts5vocab(fts, 'row');
 CREATE TABLE vectors (rowid INTEGER PRIMARY KEY, vec BLOB NOT NULL);
@@ -76,6 +77,7 @@ class Store:
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._doc_count: int | None = None
+        self._languages: set[str] | None = None
         self._frequencies: dict[str, int] = {}
         self._frequencies_at = 0
         try:
@@ -137,7 +139,9 @@ class Store:
             with self._conn:
                 yield
         except BaseException:
-            self._doc_count = None  # the cached count may include rolled-back inserts
+            # Cached values may include rolled-back changes.
+            self._doc_count = None
+            self._languages = None
             raise
 
     # -- settings ------------------------------------------------------------------
@@ -171,6 +175,8 @@ class Store:
         assert rowid is not None
         if self._doc_count is not None:
             self._doc_count += 1
+        if self._languages is not None:
+            self._languages.add(language)
         self._conn.execute("INSERT INTO fts (rowid, terms) VALUES (?, ?)", (rowid, " ".join(terms)))
         return rowid
 
@@ -183,6 +189,11 @@ class Store:
         terms: Sequence[str],
     ) -> None:
         """Replace the stored fields and terms of an existing document."""
+        previous = self._conn.execute(
+            "SELECT language FROM docs WHERE rowid = ?", (rowid,)
+        ).fetchone()
+        if previous is not None and previous[0] != language:
+            self._languages = None  # the old language may have no documents left
         self._conn.execute(
             "UPDATE docs SET text = ?, language = ?, metadata = ? WHERE rowid = ?",
             (text, language, json.dumps(metadata, ensure_ascii=False), rowid),
@@ -204,6 +215,8 @@ class Store:
             self._conn.execute(f"DELETE FROM vectors WHERE rowid IN ({marks})", chunk)
         if self._doc_count is not None:
             self._doc_count -= len(rowids)
+        if rowids:
+            self._languages = None  # the last document of a language may be gone
         return rowids
 
     def get(self, doc_id: str) -> StoredDocument | None:
@@ -233,8 +246,11 @@ class Store:
         return self._doc_count
 
     def languages(self) -> list[str]:
-        rows = self._conn.execute("SELECT DISTINCT language FROM docs ORDER BY language")
-        return [language for (language,) in rows]
+        """Languages present in the index, sorted. Cached because every search asks."""
+        if self._languages is None:
+            rows = self._conn.execute("SELECT DISTINCT language FROM docs")
+            self._languages = {language for (language,) in rows}
+        return sorted(self._languages)
 
     def filter_rowids(self, condition: str, params: Sequence[Any]) -> list[int]:
         """Rowids of documents matching a compiled metadata filter condition."""

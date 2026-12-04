@@ -179,3 +179,26 @@ def test_document_count_stays_correct_through_inserts_deletes_and_rollbacks(stor
     with pytest.raises(DuplicateDocumentError):
         failing_batch()
     assert store.count() == 1
+
+
+def test_languages_follow_inserts_updates_deletes_and_rollbacks(store):
+    assert store.languages() == []
+    with store.transaction():
+        a = put(store, "a", "one")
+        put(store, "b", "iki", "tr")
+    assert store.languages() == ["en", "tr"]
+    with store.transaction():
+        store.update(a, "uno", "es", {}, get_analyzer("es").terms("uno"))
+    assert store.languages() == ["es", "tr"]
+    with store.transaction():
+        store.delete(["b"])
+    assert store.languages() == ["es"]
+
+    def failing_batch():
+        with store.transaction():
+            put(store, "c", "drei", "de")
+            put(store, "a", "duplicate")
+
+    with pytest.raises(DuplicateDocumentError):
+        failing_batch()
+    assert store.languages() == ["es"]
