@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 from collections.abc import Iterable, Mapping, Sequence
@@ -36,6 +37,23 @@ _INDEX_KINDS = ("auto", "exact", "ann")
 _MIN_CANDIDATES = 50
 # Strategies whose index terms are syllables or bigrams: frequent terms stay in the query.
 _UNPRUNED_STRATEGIES = frozenset({"bigram", "plain"})
+
+
+def _fusion_weights(weights: Mapping[str, float] | None) -> tuple[float, float]:
+    """Validate ``weights`` and return the (lexical, dense) factors."""
+    if weights is None:
+        return 1.0, 1.0
+    unknown = set(weights) - {"lexical", "dense"}
+    if unknown:
+        raise ValueError(f"weights keys must be 'lexical' or 'dense', got {sorted(unknown)}")
+    lexical_weight = float(weights.get("lexical", 1.0))
+    dense_weight = float(weights.get("dense", 1.0))
+    for value in (lexical_weight, dense_weight):
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("weights must be finite and not negative")
+    if lexical_weight == 0 and dense_weight == 0:
+        raise ValueError("at least one weight must be positive")
+    return lexical_weight, dense_weight
 
 
 class HybridSearcher:
@@ -427,6 +445,7 @@ class HybridSearcher:
         query_vector: Sequence[float] | None = None,
         language: str | None = None,
         explain: bool = False,
+        weights: Mapping[str, float] | None = None,
     ) -> list[SearchResult]:
         """Search, best match first.
 
@@ -439,9 +458,14 @@ class HybridSearcher:
         ``language`` when given, so one index can hold documents in several languages.
         ``filter`` restricts results by metadata, see :mod:`hybridsearcher.filters`.
         ``explain=True`` fills ``SearchResult.explain`` with each retriever's rank and score.
+
+        ``weights`` sets how much each retriever counts in hybrid fusion, for example
+        ``{"dense": 2}`` to trust the vectors twice as much as BM25. Keys are ``"lexical"``
+        and ``"dense"``; a missing key is 1. Without it both count equally.
         """
         if top_k < 1:
             raise ValueError("top_k must be at least 1")
+        fusion_weights = _fusion_weights(weights)
         condition, params = compile_filter(filter)
         with self._lock:
             chosen = self._choose_mode(mode, query_vector)
@@ -476,6 +500,7 @@ class HybridSearcher:
                 fused = fusion.rrf(
                     [[rowid for rowid, _ in lexical_hits], [rowid for rowid, _ in dense_hits]],
                     self._rrf_k,
+                    fusion_weights,
                 )
                 ranked = fused
             top = ranked[:top_k]
@@ -501,21 +526,23 @@ class HybridSearcher:
         *,
         k: int = 10,
         modes: Sequence[Mode] | None = None,
+        weights: Mapping[str, float] | None = None,
     ) -> evaluation.Evaluation:
         """Compare search modes on your own labelled queries.
 
         ``judgments`` maps each query to the ids of its relevant documents, or to
         ``{id: grade}`` for graded relevance. Reports recall@k, nDCG@k and MRR@k per mode.
         By default it scores lexical search, plus dense and hybrid when queries can be
-        embedded.
+        embedded. ``weights`` applies to the hybrid mode, see :meth:`search`.
         """
+        _fusion_weights(weights)
         if modes is None:
             with self._lock:
                 can_embed = self._embedder is not None and self._dimension() is not None
             modes = ("lexical", "dense", "hybrid") if can_embed else ("lexical",)
 
         def ranked_ids(query: str, mode: str) -> list[str]:
-            results = self.search(query, top_k=k, mode=cast(Mode, mode))
+            results = self.search(query, top_k=k, mode=cast(Mode, mode), weights=weights)
             return [result.id for result in results]
 
         return evaluation.evaluate(ranked_ids, judgments, modes, k)

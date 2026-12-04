@@ -248,3 +248,32 @@ def test_an_empty_index_can_switch_embedders(tmp_path):
     HybridSearcher(path, embedder=FakeEmbedder("model-a")).close()
     with HybridSearcher(path, embedder=FakeEmbedder("model-b")) as searcher:
         searcher.add_documents([{"id": "a", "text": "hello"}])
+
+
+def test_hybrid_weights_shift_the_ranking_toward_one_retriever(vector_searcher):
+    search = vector_searcher.search
+    assert ids(search("apple", query_vector=[0, 1], mode="hybrid"))[0] == "C"
+    assert ids(search("apple", query_vector=[0, 1], weights={"lexical": 0}))[0] == "B"
+    assert ids(search("apple", query_vector=[0, 1], weights={"dense": 0}))[:2] == ["C", "A"]
+    assert ids(search("apple", query_vector=[0, 1], weights={"lexical": 0.01}))[0] == "B"
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [{"bm25": 1}, {"lexical": -1}, {"dense": float("nan")}, {"lexical": 0, "dense": 0}],
+)
+def test_invalid_weights_are_rejected(vector_searcher, weights):
+    with pytest.raises(ValueError, match="weight"):
+        vector_searcher.search("apple", query_vector=[0, 1], weights=weights)
+
+
+def test_evaluate_passes_weights_to_hybrid(embedder):
+    texts = ["red apple pie", "green apple tart", "banana split", "cherry cake", "apple apple"]
+    with HybridSearcher(embedder=embedder) as searcher:
+        searcher.add_documents([{"id": str(i), "text": t} for i, t in enumerate(texts)])
+        judgments = {"banana dessert": ["2"], "pie with fruit": ["0"], "cake": ["3"]}
+        dense = searcher.evaluate(judgments, k=3, modes=["dense"])
+        dense_only = searcher.evaluate(judgments, k=3, modes=["hybrid"], weights={"lexical": 0})
+        assert dense_only.scores["hybrid"] == dense.scores["dense"]
+        with pytest.raises(ValueError, match="weights"):
+            searcher.evaluate(judgments, weights={"bm25": 1})
