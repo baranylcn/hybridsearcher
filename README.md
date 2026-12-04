@@ -99,6 +99,16 @@ Any object with `embed_documents(texts)` and `embed_query(text)` works as an emb
 can also skip embedders and pass your own vectors: `{"id": ..., "text": ..., "vector": [...]}`
 when adding, `query_vector=[...]` when searching.
 
+### Weigh BM25 against the vectors
+
+```python
+searcher.search("query", weights={"dense": 3})     # trust the vectors three times as much
+searcher.search("query", weights={"lexical": 2})   # or lean on keywords
+```
+
+Weights apply to hybrid search; a missing key counts as 1. `evaluate(judgments, weights=...)`
+scores a setting on your own queries.
+
 ### Update, delete, filter
 
 ```python
@@ -175,10 +185,14 @@ lexical side pulls hybrid down:
 | Turkish | English | 0.379 | 0.767 | 0.733 |
 | Russian | English | 0.131 | 0.777 | 0.801 |
 
-Rank fusion weights both retrievers equally, so hybrid is a safe default when you don't
-know which side suits your data, not a guaranteed win. 240 documents is a small corpus:
-read the comparisons, not the totals. Measure with `evaluate()`, and pass
-`mode="lexical"` or `mode="dense"` when you know better.
+By default fusion counts both retrievers equally, which makes hybrid a safe choice when you
+don't know which side suits your data, not a guaranteed win. When you do know, tell it:
+`weights={"dense": 4}` lifts hybrid in the English-to-other-language rows above from
+0.50-0.62 to 0.74-0.75, while within one language `weights={"dense": 0.25}` keeps hybrid
+close to BM25. No single weight was best
+everywhere ([sweep](benchmarks/results/fusion_weights.md)), so try a few with
+`evaluate(judgments, weights=...)` on your own queries. 240 documents is a small corpus:
+read the comparisons, not the totals.
 
 **Speed.** A synthetic 100,000-document index on a laptop CPU (8 cores):
 
@@ -203,7 +217,7 @@ it. [Design notes](docs/design.md) explain the choices and what was measured to 
 
 ## Not included
 
-Distributed search, a reranker, weighted fusion, RAG orchestration. It is a search
+Distributed search, a reranker, RAG orchestration. It is a search
 library, not a framework.
 
 ## License

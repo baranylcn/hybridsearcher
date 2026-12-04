@@ -126,7 +126,14 @@ languages (`benchmarks/results/crosslingual.md`) dense wins by a wide margin and
 falls in between, because RRF weights both retrievers equally and a lexical side that only
 matches names and numbers adds noise. Over the 22 comparisons hybrid beat both retrievers
 twice. It is the robust choice when the better retriever is unknown, and `mode=` and
-`evaluate()` are there for when it is known. Weighted fusion is a possible later addition.
+`evaluate()` are there for when it is known.
+
+`search(weights={"lexical": a, "dense": b})` multiplies each retriever's RRF contribution.
+`benchmarks/fusion_weights.py` sweeps it: within one language the best weight leans to BM25
+(`dense x0.25` came within 0.015 of BM25), across languages it leans hard to dense
+(`dense x4` lifted English to Turkish, Russian and Chinese from 0.50-0.62 to 0.74-0.75). No weight wins everywhere, so the default stays equal and the
+choice is the user's, informed by `evaluate(weights=...)`. Picking the weight automatically
+from labelled queries is the obvious next step.
 
 ## Embeddings
 
@@ -139,5 +146,5 @@ comparable.
 
 ## Not in scope
 
-Distributed search, our own ANN algorithm or embedding model, RAG orchestration, weighted
-fusion, reranking. They can come later without changing the shape above.
+Distributed search, our own ANN algorithm or embedding model, RAG orchestration, reranking. They can
+come later without changing the shape above.

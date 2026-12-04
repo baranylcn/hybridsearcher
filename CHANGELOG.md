@@ -4,6 +4,14 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `weights` argument on `HybridSearcher.search` and `evaluate`: scale how much BM25 and
+  the dense retriever count in hybrid fusion, for example `weights={"dense": 3}`.
+- Cross-language and fusion-weight benchmarks on XQuAD.
+
 ## [0.1.0] - 2026-12-04
 
 First release.
